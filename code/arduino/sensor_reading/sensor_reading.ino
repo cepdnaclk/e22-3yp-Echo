@@ -1,41 +1,54 @@
+#include <Adafruit_ADS1X15.h>
 
-#include <Wire.h>
+Adafruit_ADS1115 ads;  /* Use this for the 16-bit version */
 
-#define SDA_PIN 21
-#define SCL_PIN 22
 
-void setup() {
+void setup(void)
+{
   Serial.begin(115200);
+  Serial.println("Hello!");
 
-  Wire.begin(SDA_PIN, SCL_PIN);
-  Wire.setClock(100000);
+  Serial.println("Getting single-ended readings from AIN0..3");
+  Serial.println("ADC Range: +/- 6.144V (1 bit = 3mV/ADS1015, 0.1875mV/ADS1115)");
 
-  delay(500);
+  // The ADC input range (or gain) can be changed via the following
+  // functions, but be careful never to exceed VDD +0.3V max, or to
+  // exceed the upper and lower limits if you adjust the input range!
+  //                                                                ADS1015  ADS1115
+  //                                                                -------  -------
+  // ads.setGain(GAIN_TWOTHIRDS);  // 2/3x gain +/- 6.144V  1 bit = 3mV      0.1875mV (default)
+  // ads.setGain(GAIN_ONE);        // 1x gain   +/- 4.096V  1 bit = 2mV      0.125mV
+  ads.setGain(GAIN_TWO);        // 2x gain   +/- 2.048V  1 bit = 1mV      0.0625mV
+  // ads.setGain(GAIN_FOUR);       // 4x gain   +/- 1.024V  1 bit = 0.5mV    0.03125mV
+  // ads.setGain(GAIN_EIGHT);      // 8x gain   +/- 0.512V  1 bit = 0.25mV   0.015625mV
+  // ads.setGain(GAIN_SIXTEEN);    // 16x gain  +/- 0.256V  1 bit = 0.125mV  0.0078125mV
 
-  Serial.println("\n--- ADS1115 Diagnostic ---");
-
-  Serial.print("SDA state: ");
-  Serial.println(digitalRead(SDA_PIN));
-
-  Serial.print("SCL state: ");
-  Serial.println(digitalRead(SCL_PIN));
-
-  Serial.println("\nScanning address 0x48...");
-
-  Wire.beginTransmission(0x48);
-  byte error = Wire.endTransmission();
-
-  Serial.print("I2C result: ");
-  Serial.println(error);
-
-  if (error == 0) {
-    Serial.println("SUCCESS: Device detected at 0x48!");
-  } else if (error == 2) {
-    Serial.println("ERROR: Address not acknowledged.");
-  } else {
-    Serial.println("Other I2C error.");
+  if (!ads.begin()) {
+    Serial.println("Failed to initialize ADS.");
+    while (1);
   }
 }
 
-void loop() {
+void loop(void)
+{
+  int16_t adc0, adc1, adc2, adc3;
+  float volts0, volts1, volts2, volts3;
+
+  adc0 = ads.readADC_SingleEnded(0);
+  adc1 = ads.readADC_SingleEnded(1);
+  adc2 = ads.readADC_SingleEnded(2);
+  adc3 = ads.readADC_SingleEnded(3);
+
+  volts0 = ads.computeVolts(adc0);
+  volts1 = ads.computeVolts(adc1);
+  volts2 = ads.computeVolts(adc2);
+  volts3 = ads.computeVolts(adc3);
+
+  Serial.println("-----------------------------------------------------------");
+  Serial.print("AIN0: "); Serial.print(adc0); Serial.print("  "); Serial.print(volts0); Serial.println("V");
+  Serial.print("AIN1: "); Serial.print(adc1); Serial.print("  "); Serial.print(volts1); Serial.println("V");
+  Serial.print("AIN2: "); Serial.print(adc2); Serial.print("  "); Serial.print(volts2); Serial.println("V");
+  Serial.print("AIN3: "); Serial.print(adc3); Serial.print("  "); Serial.print(volts3); Serial.println("V");
+
+  delay(1000);
 }
