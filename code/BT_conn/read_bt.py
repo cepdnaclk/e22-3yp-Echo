@@ -9,9 +9,9 @@ Features:
 - Continuous background serial consumption (prevents OS buffer backlog during user input)
 - Interactive recording controls (Participant ID, Session ID, Sign Label, Repetition)
 - Flushing old buffered readings on recording start
-- Safe CSV appending to data/raw/training_data_3sensors.csv without overwriting
-- Graceful error handling for missing hardware, malformed/wrong-length packets, and keyboard interruption
-- Modular parsing and storage supporting 3 sensors now (ADS1115 A0-A2) and 5 sensors in the future
+- CSV appending to data/raw/training_data.csv without overwriting
+- Graceful error handling for missing hardware, malformed packets, and keyboard interruption
+- Modular parsing and storage supporting 1 sensor now and 5 sensors in the future
 """
 
 import argparse
@@ -37,80 +37,68 @@ TIMEOUT = 1.0
 # Path configuration
 # Resolves repository root (../../ from code/BT_conn)
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-DEFAULT_CSV_PATH = REPO_ROOT / "data" / "raw" / "training_data_3sensors.csv"
-
-# Sensor configuration (current temporary 3-sensor ADS1115 setup; expandable to 5)
-SENSOR_NAMES_3 = ["thumb", "index", "middle"]
-SENSOR_NAMES_5 = ["thumb", "index", "middle", "ring", "pinky"]
-EXPECTED_SENSOR_COUNT = len(SENSOR_NAMES_3)  # 3
+DEFAULT_CSV_PATH = REPO_ROOT / "data" / "raw" / "training_data.csv"
 
 # CSV column headers
-BASE_CSV_COLUMNS = [
+CSV_HEADER_1_SENSOR = [
     "timestamp",
     "user_id",
     "session_id",
     "sign_label",
     "repetition",
+    "raw_value",
 ]
 
-CSV_HEADER_1_SENSOR = BASE_CSV_COLUMNS + ["raw_value"]
-CSV_HEADER_3_SENSORS = BASE_CSV_COLUMNS + SENSOR_NAMES_3
-CSV_HEADER_5_SENSORS = BASE_CSV_COLUMNS + SENSOR_NAMES_5
+# Modular future 5-sensor header for reference
+CSV_HEADER_5_SENSORS = [
+    "timestamp",
+    "user_id",
+    "session_id",
+    "sign_label",
+    "repetition",
+    "thumb",
+    "index",
+    "middle",
+    "ring",
+    "pinky",
+]
 
-CSV_HEADERS_BY_SENSOR_COUNT = {
-    1: CSV_HEADER_1_SENSOR,
-    3: CSV_HEADER_3_SENSORS,
-    5: CSV_HEADER_5_SENSORS,
-}
+# 5-finger flex sensors + 6-axis MPU6050 header
+CSV_HEADER_5_SENSORS_MPU = CSV_HEADER_5_SENSORS + [
+    "ax",
+    "ay",
+    "az",
+    "gx",
+    "gy",
+    "gz",
+]
 
 # Baseline gesture labels from classifier specifications
 DEFAULT_GESTURE_LABELS = ["Hello", "Yes", "Me", "Water", "Help"]
 
 
-def get_csv_header(sensor_count: int = EXPECTED_SENSOR_COUNT) -> List[str]:
-    """
-    Returns the expected CSV header for a given sensor configuration.
-    """
-    if sensor_count in CSV_HEADERS_BY_SENSOR_COUNT:
-        return list(CSV_HEADERS_BY_SENSOR_COUNT[sensor_count])
-    raise ValueError(f"Unsupported sensor count: {sensor_count}")
-
-
-def parse_sensor_line(
-    line: str, expected_count: Optional[int] = EXPECTED_SENSOR_COUNT
-) -> Optional[List[int]]:
+def parse_sensor_line(line: str) -> Optional[List[int]]:
     """
     Parses a raw line received from ESP32 into a list of integer sensor readings.
 
-    By default validates that the packet contains exactly EXPECTED_SENSOR_COUNT (3)
-    comma-separated integer readings in the order: thumb,index,middle.
-    Pass expected_count=5 (or None for any count) for modular expansion.
+    Supports:
+      - Single-sensor packet: "1480" -> [1480]
+      - Multi-sensor packet:  "1480,1320,1500,1210,1400" -> [1480, 1320, 1500, 1210, 1400]
 
-    Returns None for empty lines, empty/partial tokens, wrong sensor counts,
-    or non-integer values.
+    Returns None for empty lines, partial tokens, or malformed values.
     """
     if not line:
         return None
     cleaned = line.strip()
     if not cleaned:
         return None
-
-    raw_tokens = [t.strip() for t in cleaned.split(",")]
-    if not raw_tokens or any(t == "" for t in raw_tokens):
+    tokens = [t.strip() for t in cleaned.split(",") if t.strip()]
+    if not tokens:
         return None
-
-    if expected_count is not None and len(raw_tokens) != expected_count:
+    try:
+        return [int(t) for t in tokens]
+    except ValueError:
         return None
-
-    values: List[int] = []
-    for token in raw_tokens:
-        if "_" in token:
-            return None
-        try:
-            values.append(int(token))
-        except ValueError:
-            return None
-    return values
 
 
 def format_csv_record(
@@ -120,94 +108,31 @@ def format_csv_record(
     sign_label: str,
     repetition: int,
     values: List[int],
-    expected_count: Optional[int] = None,
 ) -> List[str]:
     """
     Formats metadata and sensor readings into CSV column values.
+    Extracts raw_value for 1-sensor setup while modularly accommodating 5 sensors.
     """
-    if expected_count is not None and len(values) != expected_count:
-        raise ValueError(
-            f"Expected {expected_count} sensor readings, got {len(values)}"
-        )
     base = [timestamp, user_id, session_id, sign_label, str(repetition)]
-    return base + [str(v) for v in values]
+    if len(values) == 1:
+        return base + [str(values[0])]
+    else:
+        return base + [str(v) for v in values]
 
 
-def format_reading_display(
-    values: Optional[List[int]],
-    sensor_names: Optional[List[str]] = None,
-) -> str:
+def ensure_csv_file(csv_path: Path, header: Optional[List[str]] = None) -> None:
     """
-    Formats latest sensor readings for human-readable terminal display.
-    """
-    if not values:
-        return "Waiting for data..."
-    if sensor_names is None:
-        if len(values) == 3:
-            sensor_names = SENSOR_NAMES_3
-        elif len(values) == 5:
-            sensor_names = SENSOR_NAMES_5
-        else:
-            sensor_names = [f"sensor_{i}" for i in range(len(values))]
-    if len(sensor_names) == len(values):
-        return ", ".join(
-            f"{name.capitalize()}={val}" for name, val in zip(sensor_names, values)
-        )
-    return ", ".join(str(v) for v in values)
-
-
-def _read_csv_header(csv_path: Path) -> Optional[List[str]]:
-    """
-    Reads the first row (header) from an existing CSV file.
-    """
-    with open(csv_path, mode="r", newline="", encoding="utf-8") as f:
-        reader = csv.reader(f)
-        return next(reader, None)
-
-
-def ensure_csv_file(csv_path: Path, header: Optional[List[str]] = None) -> Path:
-    """
-    Ensures parent directories exist and returns a CSV path initialized with
-    the expected header without overwriting incompatible existing datasets.
-
-    - Creates the CSV file with `header` if it does not exist or is empty.
-    - Reuses `csv_path` for appending if its existing header matches `header`.
-    - If `csv_path` exists with an incompatible header, preserves it untouched,
-      prints an explanation, and selects a safe alternative filename in the same
-      directory.
+    Ensures parent directories exist and writes CSV header if file is new or empty.
+    Preserves all existing records without overwriting.
     """
     if header is None:
-        header = CSV_HEADER_3_SENSORS
-
-    csv_path = Path(csv_path)
+        header = CSV_HEADER_1_SENSOR
     csv_path.parent.mkdir(parents=True, exist_ok=True)
-
-    candidate = csv_path
-    alt_index = 1
-    while True:
-        if not candidate.exists() or candidate.stat().st_size == 0:
-            with open(candidate, mode="w", newline="", encoding="utf-8") as f:
-                writer = csv.writer(f)
-                writer.writerow(header)
-            return candidate
-
-        existing_header = _read_csv_header(candidate)
-        if existing_header == header:
-            return candidate
-
-        if candidate == csv_path:
-            print(
-                f"[WARNING] Existing CSV file '{csv_path}' has an incompatible header "
-                f"{existing_header} (expected {header}). Leaving it untouched and "
-                "using a safe alternative filename."
-            )
-
-        suffix = csv_path.suffix or ".csv"
-        if alt_index == 1:
-            candidate = csv_path.with_name(f"{csv_path.stem}_alt{suffix}")
-        else:
-            candidate = csv_path.with_name(f"{csv_path.stem}_alt_{alt_index}{suffix}")
-        alt_index += 1
+    needs_header = not csv_path.exists() or csv_path.stat().st_size == 0
+    if needs_header:
+        with open(csv_path, mode="w", newline="", encoding="utf-8") as f:
+            writer = csv.writer(f)
+            writer.writerow(header)
 
 
 class BluetoothDataCollector:
@@ -223,19 +148,13 @@ class BluetoothDataCollector:
         timeout: float = TIMEOUT,
         csv_path: Path = DEFAULT_CSV_PATH,
         serial_instance: Optional[Any] = None,
-        expected_sensors: int = EXPECTED_SENSOR_COUNT,
         csv_header: Optional[List[str]] = None,
     ):
         self.port = port
         self.baudrate = baudrate
         self.timeout = timeout
         self.csv_path = Path(csv_path)
-        self.expected_sensors = expected_sensors
-        self.csv_header = (
-            list(csv_header)
-            if csv_header is not None
-            else get_csv_header(expected_sensors)
-        )
+        self.csv_header = csv_header
 
         self.serial_conn: Optional[Any] = serial_instance
         self._owns_serial = serial_instance is None
@@ -287,7 +206,7 @@ class BluetoothDataCollector:
         """
         Initializes CSV file and starts the background reader thread.
         """
-        self.csv_path = ensure_csv_file(self.csv_path, header=self.csv_header)
+        ensure_csv_file(self.csv_path, header=self.csv_header)
         self._csv_file = open(self.csv_path, mode="a", newline="", encoding="utf-8")
         self._csv_writer = csv.writer(self._csv_file)
 
@@ -402,7 +321,7 @@ class BluetoothDataCollector:
                 if not line_str:
                     continue
 
-                values = parse_sensor_line(line_str, expected_count=self.expected_sensors)
+                values = parse_sensor_line(line_str)
                 if values is None:
                     continue
 
@@ -420,7 +339,6 @@ class BluetoothDataCollector:
                             sign_label=self._sign_label,
                             repetition=self._repetition,
                             values=values,
-                            expected_count=self.expected_sensors,
                         )
                         self._csv_writer.writerow(record)
                         self._csv_file.flush()
@@ -448,7 +366,10 @@ def run_interactive_collector(
     print(f"Target CSV Output     : {csv_path}")
 
     collector = BluetoothDataCollector(
-        port=port, csv_path=csv_path, serial_instance=mock_serial
+        port=port,
+        csv_path=csv_path,
+        serial_instance=mock_serial,
+        csv_header=CSV_HEADER_5_SENSORS_MPU,
     )
 
     try:
@@ -460,8 +381,6 @@ def run_interactive_collector(
             print("\nUsing simulated serial connection (mock mode).")
 
         collector.start()
-        if collector.csv_path != Path(csv_path):
-            print(f"[INFO] Active CSV output: {collector.csv_path}")
     except Exception as e:
         print(f"\n[ERROR] Connection failed: {e}")
         print("\nTroubleshooting tips:")
@@ -487,7 +406,11 @@ def run_interactive_collector(
 
         while True:
             status = collector.get_status()
-            reading_str = format_reading_display(status["latest_reading"])
+            reading_str = (
+                str(status["latest_reading"][0])
+                if status["latest_reading"]
+                else "Waiting for data..."
+            )
 
             print("\n" + "=" * 64)
             print(f" Participant: {user_id} | Session: {session_id}")
@@ -550,7 +473,7 @@ def run_interactive_collector(
                     while time.time() < t_end:
                         curr = collector.get_status()
                         val = (
-                            format_reading_display(curr["latest_reading"])
+                            curr["latest_reading"]
                             if curr["latest_reading"]
                             else "No data"
                         )
@@ -588,7 +511,7 @@ def run_interactive_collector(
                 print(
                     f"  >>> Successfully saved {samples_saved} samples for '{sign_label}' (Rep {repetition})"
                 )
-                print(f"  >>> Output: {collector.csv_path}")
+                print(f"  >>> Output: {csv_path}")
                 print("-" * 60)
 
                 repetition += 1
@@ -619,10 +542,10 @@ def run_simple_monitor(port: str = PORT) -> None:
             line = ser.readline().decode(errors="ignore").strip()
             if not line:
                 continue
-            values = parse_sensor_line(line, expected_count=EXPECTED_SENSOR_COUNT)
+            values = parse_sensor_line(line)
             if values is None:
                 continue
-            print(format_reading_display(values))
+            print(values)
     except KeyboardInterrupt:
         print("\nMonitor stopped.")
     finally:
