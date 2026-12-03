@@ -24,6 +24,7 @@ from read_bt import (
     BluetoothDataCollector,
     CSV_HEADER_1_SENSOR,
     CSV_HEADER_5_SENSORS,
+    CSV_HEADER_5_SENSORS_MPU,
 )
 
 
@@ -296,3 +297,58 @@ def test_collector_multiple_repetitions_append_correctly():
             assert len(rows) == 6  # header + 2 + 3 rows
             reps = [r[4] for r in rows[1:]]
             assert reps == ["1", "1", "2", "2", "2"]
+
+
+# =====================================================================
+# 5. 5-Finger + MPU6050 Tests (including MPU-disconnected fallback)
+# =====================================================================
+
+def test_parse_sensor_line_five_fingers_and_mpu():
+    line = "1480,1320,1500,1210,1400,-120,450,16384,12,-34,56"
+    expected = [1480, 1320, 1500, 1210, 1400, -120, 450, 16384, 12, -34, 56]
+    assert parse_sensor_line(line) == expected
+
+
+def test_format_csv_record_five_fingers_and_mpu():
+    values = [1480, 1320, 1500, 1210, 1400, 0, 0, 0, 0, 0, 0]
+    record = format_csv_record(
+        timestamp="2026-12-03T14:45:00",
+        user_id="P01",
+        session_id="S01",
+        sign_label="Hello",
+        repetition=1,
+        values=values,
+    )
+    assert len(record) == len(CSV_HEADER_5_SENSORS_MPU)
+    assert record[-6:] == ["0", "0", "0", "0", "0", "0"]
+
+
+def test_collector_records_five_fingers_and_mpu_fallback():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        csv_path = Path(tmpdir) / "training_data_5_mpu.csv"
+        mock_serial = MockSerial()
+
+        collector = BluetoothDataCollector(
+            port="MOCK_PORT",
+            csv_path=csv_path,
+            serial_instance=mock_serial,
+            csv_header=CSV_HEADER_5_SENSORS_MPU,
+        )
+        collector.start()
+        collector.start_recording("P01", "S01", "Help", 1)
+
+        # Simulate 1 packet with MPU data and 1 packet with MPU disconnected (0s)
+        mock_serial.put_line("1480,1320,1500,1210,1400,-100,200,16384,5,-10,15")
+        mock_serial.put_line("1490,1310,1510,1200,1390,0,0,0,0,0,0")
+
+        time.sleep(0.3)
+        count = collector.stop_recording()
+        collector.stop()
+
+        assert count == 2
+        with open(csv_path, mode="r", encoding="utf-8") as f:
+            rows = list(csv.reader(f))
+            assert len(rows) == 3
+            assert rows[0] == CSV_HEADER_5_SENSORS_MPU
+            assert rows[1][5:] == ["1480", "1320", "1500", "1210", "1400", "-100", "200", "16384", "5", "-10", "15"]
+            assert rows[2][5:] == ["1490", "1310", "1510", "1200", "1390", "0", "0", "0", "0", "0", "0"]

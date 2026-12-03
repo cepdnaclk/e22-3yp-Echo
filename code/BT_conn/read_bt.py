@@ -63,6 +63,16 @@ CSV_HEADER_5_SENSORS = [
     "pinky",
 ]
 
+# 5-finger flex sensors + 6-axis MPU6050 header
+CSV_HEADER_5_SENSORS_MPU = CSV_HEADER_5_SENSORS + [
+    "ax",
+    "ay",
+    "az",
+    "gx",
+    "gy",
+    "gz",
+]
+
 # Baseline gesture labels from classifier specifications
 DEFAULT_GESTURE_LABELS = ["Hello", "Yes", "Me", "Water", "Help"]
 
@@ -138,11 +148,13 @@ class BluetoothDataCollector:
         timeout: float = TIMEOUT,
         csv_path: Path = DEFAULT_CSV_PATH,
         serial_instance: Optional[Any] = None,
+        csv_header: Optional[List[str]] = None,
     ):
         self.port = port
         self.baudrate = baudrate
         self.timeout = timeout
         self.csv_path = Path(csv_path)
+        self.csv_header = csv_header
 
         self.serial_conn: Optional[Any] = serial_instance
         self._owns_serial = serial_instance is None
@@ -194,7 +206,7 @@ class BluetoothDataCollector:
         """
         Initializes CSV file and starts the background reader thread.
         """
-        ensure_csv_file(self.csv_path)
+        ensure_csv_file(self.csv_path, header=self.csv_header)
         self._csv_file = open(self.csv_path, mode="a", newline="", encoding="utf-8")
         self._csv_writer = csv.writer(self._csv_file)
 
@@ -354,7 +366,10 @@ def run_interactive_collector(
     print(f"Target CSV Output     : {csv_path}")
 
     collector = BluetoothDataCollector(
-        port=port, csv_path=csv_path, serial_instance=mock_serial
+        port=port,
+        csv_path=csv_path,
+        serial_instance=mock_serial,
+        csv_header=CSV_HEADER_5_SENSORS_MPU,
     )
 
     try:
